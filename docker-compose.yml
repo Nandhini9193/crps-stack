@@ -8,7 +8,6 @@ services:
     ports: ["5432:5432"]
     volumes:
       - pgdata:/var/lib/postgresql/data
-      # anything in this folder runs once, on first boot of an empty volume
       - ./api/db:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-crps} -d ${POSTGRES_DB:-crps}"]
@@ -23,14 +22,26 @@ services:
       CORS_ORIGINS: http://localhost:3000
     ports: ["8000:8000"]
     depends_on:
-      db: {condition: service_healthy}
+      db:
+        condition: service_healthy
+
+  ml:
+    build: ./ml
+    environment:
+      DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-crps}:${POSTGRES_PASSWORD:-crps}@db:5432/${POSTGRES_DB:-crps}
+    volumes:
+      - ./ml:/app
+    depends_on:
+      db:
+        condition: service_healthy
 
   web:
     build: ./web
     environment:
       API_URL: http://api:8000
     ports: ["3000:3000"]
-    depends_on: [api]
+    depends_on:
+      - api
 
 volumes:
   pgdata:
