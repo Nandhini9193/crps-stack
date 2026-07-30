@@ -1,0 +1,6 @@
+# The Dockerfile does COPY . . — keep the ERP export and the trained models out
+# of the image. Both are mounted at run time, so baking them in would only add
+# weight and risk score.py reading a stale artifact instead of the mounted one.
+data/
+artifacts/
+__pycache__/
