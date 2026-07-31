@@ -6,7 +6,7 @@ loaded, 28,774 feature snapshots built, a model trained and registered, 387
 customers scored, and the dashboard rendering those numbers in the browser.
 
 ```
-raw.customer.data_lines ──► features.customer_snapshots ──► train.py ──► ml/artifacts/*.joblib
+raw.order_lines ──► features.customer_snapshots ──► train.py ──► ml/artifacts/*.joblib
                                                         │
                                                         ▼
                                                     score.py
