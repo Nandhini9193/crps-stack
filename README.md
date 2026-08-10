@@ -1,135 +1,256 @@
-# CRPS stack — Postgres + FastAPI + Next.js + XGBoost
+# CRPS — Customer Revenue Protection System
 
-Working implementation of the CRPS architecture. Every layer below was run
-end to end against a real Postgres instance before shipping: 76,941 order lines
-loaded, 28,774 feature snapshots built, a model trained and registered, 387
-customers scored, and the dashboard rendering those numbers in the browser.
+Postgres + FastAPI + Next.js + scikit-learn. A batch pipeline turns an ERP
+export into a per-customer churn score, and a read-only dashboard shows who is
+about to stop buying, what they are worth, and which suppliers are entangled
+with that revenue.
+
+Last full run: 11 cleaned CSV extracts (~19.4M rows) loaded, **20,766 customer
+snapshots** built from 32 features, a RandomForest trained and registered, every
+customer scored, and 205 suppliers linked to at-risk revenue.
 
 ```
-raw.order_lines ──► features.customer_snapshots ──► train.py ──► ml/artifacts/*.joblib
-                                                        │
-                                                        ▼
-                                                    score.py
-                                                        │
-                                                        ▼
-                          serving.customer_scores / score_drivers / supplier_impact
-                                                        │
-                                                        ▼
-                                    FastAPI (read-only)  ──►  Next.js dashboard
+data_pipeline/cleaned/*.csv
+        │  load_to_postgres.py
+        ▼
+public.sales / customer / purchase / supplier / item_cross / ...
+        │  build_features.py          (32 features, 90-day forward label)
+        ▼
+features.customer_snapshots
+        │  train.py                   (RandomForest → ml/artifacts/*.pkl)
+        ▼
+    churn_model.pkl + label_encoders.pkl
+        │  score_bridge.py            (one transaction, is_active flipped last)
+        ▼
+serving.model_runs / customer_scores / supplier_impact
+        │
+        ▼
+FastAPI (read-only)  ──►  Next.js dashboard
 ```
 
 ## The architectural rule this enforces
 
-**The API never loads a model.** XGBoost and SHAP are imported by exactly one
-process — `ml/score.py`, the nightly batch job. Every API endpoint is a single
-indexed `SELECT` against the `serving` schema and returns in milliseconds. If
-you ever find yourself importing xgboost into `api/`, something has gone wrong.
+**The API never loads a model.** scikit-learn is imported by exactly one
+process — `ml/score_bridge.py`, the batch scoring job. Every API endpoint is a
+single indexed `SELECT` against the `serving` schema and returns in
+milliseconds. If you find yourself importing a model into `api/`, something has
+gone wrong.
 
-## Quick start
+## Before you start: you need the data
 
-Docker, everything at once:
+The pipeline reads 11 cleaned CSVs from `data_pipeline/cleaned/`. **They are not
+in this repository** — they are ~4.8 GB and `.gitignore`d. A fresh clone cannot
+run the quick start until those files are in place:
+
+```
+Customer.csv  Sales.csv  Purchase.csv  Supplier.csv  Stock.csv
+Customer_orders.csv  Item cross.csv  Part number.csv
+Region_Company.csv  CPB.csv  CPG.csv
+```
+
+If you have the raw extracts instead, `data_pipeline/clean_data.py` produces the
+cleaned set — but see *Known gaps* first, its input path is wrong.
+
+## Quick start (Docker)
 
 ```bash
-cp .env.example .env          # change the password
+cp .env.example .env          # change the password before anything leaves your laptop
 docker compose up -d db       # schema in api/db/ auto-applies on first boot
-docker compose run --rm -v $PWD/ml/data:/data ml python load_orders.py /data/crps_orders.csv
-docker compose run --rm ml python build_features.py
-docker compose run --rm ml python train.py
-docker compose run --rm ml python score.py
-docker compose up -d api web  # dashboard on http://localhost:3000
 ```
 
-Local, without Docker:
+The ML scripts use repo-root-relative paths (`data_pipeline/cleaned`,
+`ml/artifacts`), so they are run with the repo mounted at `/repo` rather than
+from inside `ml/`:
 
 ```bash
-export DATABASE_URL="postgresql+psycopg://crps:crps@localhost:5432/crps"
-psql "$DATABASE_URL" -f api/db/01_schema.sql
-pip install -r ml/requirements.txt && pip install -r api/requirements.txt
-make pipeline      # load -> features -> train -> score
-make api           # :8000
-make web           # :3000  (npm install first)
+ML="docker compose run --rm -v $PWD:/repo -w /repo -e PYTHONPATH=/repo/ml ml python"
+
+$ML ml/load_to_postgres.py     # cleaned CSVs → public tables
+$ML ml/build_features.py       # → features.customer_snapshots
+$ML ml/train.py                # → ml/artifacts/churn_model.pkl
+$ML ml/score_bridge.py         # → serving.*, activates the run
+
+docker compose up -d api web   # API on :8000, dashboard on :3000
 ```
+
+`make load features train score` wraps the same four steps.
+
+If port 3000 is already taken, add a `docker-compose.override.yml`:
+
+```yaml
+services:
+  web:
+    ports: !override ["3001:3000"]
+```
+
+Retraining and scoring are separate on purpose — retrain monthly, score nightly.
+Re-running `score_bridge.py` alone creates a new run and flips it live.
 
 ## Layers
 
 ### Database (`api/db/01_schema.sql`)
 
-Three schemas, one job each. `raw` mirrors the ERP export and is append-only.
-`features` holds the point-in-time snapshot panel, replaced wholesale each run.
-`serving` is the only thing the API touches.
+Four groups of tables, one job each:
+
+- `public` — the loaded CSV extracts, replaced wholesale by `load_to_postgres.py`
+- `features` — the snapshot panel the model trains and scores on
+- `serving` — the only thing the API touches
 
 Two details worth keeping:
 
 - `ux_model_runs_active` is a partial unique index on `is_active WHERE is_active`,
   so the database itself enforces that exactly one scoring run is live.
 - `ix_scores_rank ON (run_id, churn_prob DESC)` is what makes the "who might
-  leave" table instant.
-
-Loading uses `COPY`, not `INSERT` — 77k rows land in about a second. The same
-applies to the snapshot write; a 60-column `to_sql(method="multi")` builds a
-single enormous statement and fails.
+  leave" table instant across 20k rows.
 
 ### ML (`ml/`)
 
 | script | does | writes |
 |---|---|---|
-| `load_orders.py` | CSV → `raw.order_lines` via COPY | raw |
-| `build_features.py` | labels + 60 point-in-time features, 67 semi-monthly snapshots | features |
-| `train.py` | temporal split, XGBoost, isotonic calibration | artifact + `model_runs` |
-| `score.py` | loads artifact, scores, SHAP drivers, supplier join | all of `serving` |
+| `load_to_postgres.py` | 11 cleaned CSVs → `public.*` | public |
+| `build_features.py` | 32 features + 90-day forward label | `features.customer_snapshots` |
+| `train.py` | train/test split, RandomForest, label encoders | `ml/artifacts/*.pkl` |
+| `score_bridge.py` | scores every customer, links suppliers | all of `serving` |
 
-Training and scoring are deliberately separate so they can run on different
-schedules — retrain monthly, score nightly.
+**`score_bridge.py` writes everything in one transaction and flips `is_active`
+last.** If any step fails the whole run rolls back and the dashboard keeps
+serving the previous run rather than a half-written one.
 
-**`score.py` writes everything in one transaction and flips `is_active` last.**
-If any step fails the whole run rolls back and the dashboard keeps serving
-yesterday's numbers rather than a half-written run.
+#### How the score is calculated
 
-Current run: ROC-AUC 0.870 vs 0.787 for the `recency ÷ median gap` rule
-baseline, Brier 0.018 after calibration. That calibration is why
-`revenue_at_risk = annual_revenue × p` is a defensible number.
+1. **Freeze the clock.** Features are measured at a snapshot date 90 days before
+   the last order in the data, so the model cannot see the window it predicts.
+2. **Describe the customer.** 32 features: orders, revenue, margin and quantity
+   over rolling 30 / 90 / 180 / 365-day windows, plus tenure, days since last
+   order, shipping lag, late shipments, product breadth and region.
+3. **Label.** `churned = 1` if the customer placed no order at all in the 90 days
+   *after* the snapshot.
+4. **Score.** The share of trees in the forest voting "will not order again".
+
+Held-out performance: **accuracy 0.87, F1 0.91** on 4,154 test rows.
+
+**The score is a ranking, not a probability.** 68% of training rows are labelled
+churned and the forest output is not calibrated against observed frequencies, so
+scores bunch near the top. Bands cut at 25 / 50 / 75%, which puts the current run
+at:
+
+| Band | Customers | Revenue at risk |
+|---|---:|---:|
+| Critical | 13,533 | €4,395,460 |
+| High | 787 | €1,077,148 |
+| Watch | 1,242 | €315,486 |
+| Low | 5,204 | €972,233 |
+
+€5.47M of a €121.3M book. Reading "89%" as "89 of 100 will leave" is not
+supported — that needs a calibration step the scoring job does not yet have.
 
 ### API (`api/`)
 
 ```
-GET  /api/health            db + active run check
-GET  /api/kpis              four headline numbers
-GET  /api/customers         ?band= &region= &search= &limit= &offset=
-GET  /api/customers/{id}    detail + ranked SHAP drivers
-GET  /api/revenue-at-risk   rows + totals
-GET  /api/suppliers/impact  on-time %, customers, revenue exposed
-GET  /api/actions           recommendations for High/Critical only
-GET  /api/risk-trend        history across scoring runs
-GET  /api/model             model card for the active run
-POST /api/simulate          what-if arithmetic
+GET  /api/health             db + active run check
+GET  /api/kpis               four headline numbers
+GET  /api/customers          ?band= &region= &search= &sort= &limit= &offset=
+                             sort: risk (default) | value
+GET  /api/customers/summary  per-band counts + revenue, honours ?search=
+GET  /api/customers/{id}     detail + ranked drivers
+GET  /api/revenue-at-risk    rows + totals
+GET  /api/suppliers/impact   lines, customers, revenue exposed
+GET  /api/actions            recommendations for High/Critical only
+GET  /api/risk-trend         history across scoring runs
+GET  /api/model              model card for the active run
+POST /api/simulate           what-if arithmetic
 ```
 
 The pool opens connections with `default_transaction_read_only=on`. The API
 physically cannot write to the database.
 
-One Postgres gotcha baked into the queries: optional filters are written as
-`CAST(:band AS text) IS NULL OR ...`. Without the cast Postgres cannot infer the
-type of a bare NULL parameter and raises `AmbiguousParameter`. The `ILIKE`
-pattern is also built in Python, so no literal `%` reaches the driver.
+Two things baked into the queries:
+
+- Optional filters are written as `CAST(:band AS text) IS NULL OR ...`. Without
+  the cast Postgres cannot infer the type of a bare NULL parameter and raises
+  `AmbiguousParameter`. The `ILIKE` pattern is built in Python, so no literal `%`
+  reaches the driver.
+- `sort` is a key into a whitelist dict of `ORDER BY` clauses. The request
+  carries the key, never the clause.
+
+`/api/customers/summary` exists because counting a page of rows in the browser
+only ever describes that page — at 20k customers a 500-row sample reported every
+customer as Critical and revenue at risk as 4428% of book.
 
 ### Frontend (`web/`)
 
-Next.js App Router, server components, `cache: "no-store"`. Design tokens are
-lifted from the original CRPS mockup into `tailwind.config.ts`, so the built app
-and the design stay in sync — same blue `#2751D6`, same Manrope / Inter /
-JetBrains Mono pairing, same `14px` card radius.
+Next.js App Router, server components, `cache: "no-store"`. Design tokens live in
+`tailwind.config.ts` — blue `#2751D6`, Manrope / Inter / JetBrains Mono, `14px`
+card radius.
 
-Routes: `/` overview, `/customers`, `/customers/[id]`, `/suppliers`, `/actions`.
+| Route | Screen |
+|---|---|
+| `/` | Dashboard — KPIs, attention list, band mix, supplier exposure |
+| `/customers` | Who might leave — band filter, name search, 50/page |
+| `/customers/[id]` | One customer: score, drivers, recommended action |
+| `/best-customers` | Ranked by yearly revenue, 50/page |
+| `/revenue` | Money at risk |
+| `/suppliers` | Supplier exposure, 25/page |
+| `/actions` | What to do, High and Critical only |
 
-`app/error.tsx` catches an unreachable API and tells the operator which command
-to run, rather than showing a blank screen.
+Filter and page state lives in the URL, so every view is shareable and survives a
+refresh. No client-side JavaScript was added for it — the filters are links and a
+plain GET form.
+
+`app/error.tsx` catches an unreachable API and tells the operator which command to
+run, rather than showing a blank screen.
+
+## Current vs legacy files
+
+The tree still contains the original pipeline, which the current one replaced.
+These files are **orphaned** — nothing reads them:
+
+- `ml/load_orders.py`, `ml/data/crps_orders.csv`, and the `raw.order_lines` table
+- `ml/score.py` — expects the old XGBoost artifact dict, the old snapshot columns
+  and a `serving.model_runs` row that the current `train.py` never writes
+
+The original `build_features.py` / `train.py` / `score.py` are preserved in git
+history at commit `dae4402` — `git show dae4402:ml/score.py`.
+
+## Known gaps
+
+**Model**
+- Probabilities are uncalibrated. Add isotonic or Platt calibration before anyone
+  reads a score as a likelihood.
+- `serving.score_drivers` is empty, so the "Why the risk is high" panel on the
+  customer detail page shows nothing. It needs a per-customer attribution step.
+- `top_driver` and `recommended_action` come from a documented rule in
+  `score_bridge.py`, not from the model.
+
+**Data**
+- `build_features.py` divides margin by revenue without guarding a near-zero
+  denominator, producing values up to 1.1e15. `score_bridge.py` clips 52 rows to
+  `[-1, 1]` and warns; the fix belongs upstream.
+- **On-time delivery is not derivable from this data**, and the column has been
+  removed from the dashboard. `sales.shipment_date` precedes `sales.date` on 76%
+  of lines and reaches back to 2019 while orders start in 2024 — it is not the
+  fulfilment date of that order. Two lines out of 6.1M come out late under the
+  5-day SLA. The `serving.supplier_impact.on_time_pct` column is kept as NULL: it
+  is the slot a purchase-order feed with promised and actual dates would fill.
+  Full reasoning in `ml/score_bridge.py`'s `SUPPLIER_SQL` comment.
+- 109 of 205 suppliers render as `Supplier 4149` because `item_cross` references
+  supplier ids that are not in the `supplier` table.
+- `item_cross.is_priority` / `is_alternative` / `ignore_flag` / `vmi_flag` are
+  constant `1` on all 2.3M rows, so where an item has several possible suppliers
+  there is no way to tell which one filled the order. Lines are counted against
+  each of them — "Lines, 90d" is an upper bound.
+- `data_pipeline/clean_data.py` reads from `Path("Data pipeline")`, a folder that
+  does not exist in this layout. Point it at `data_pipeline/` before running it.
 
 ## Before this touches production
 
-- No auth. Add SSO in front of the API and put role checks on the routes.
-- `.env.example` has a placeholder password; the compose file defaults to `crps`
-  if you skip it. Change it.
-- `build_features.py` rebuilds all snapshots every run. Fine at this size; make
-  it incremental once history is measured in years.
+- No auth. Put SSO in front of the API and role checks on the routes.
+- `.env.example` ships a placeholder password and the compose file falls back to
+  `crps` if you skip it. Change it.
+- `build_features.py` rebuilds every snapshot each run. Fine at this size; make it
+  incremental once history is measured in years.
 - `ml/artifacts/` is a local folder. Point `MODEL_DIR` at S3 or equivalent so the
   scoring job and any rollback can reach past models.
+- `score_bridge.py` is a bridge, not a finished scoring job. It exists because the
+  feature/training rewrite landed without a matching scoring step; treat replacing
+  it with a calibrated, attributed scorer as the next piece of work.
