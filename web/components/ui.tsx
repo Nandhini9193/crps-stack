@@ -120,12 +120,22 @@ export function EmptyState({ title, body }: { title: string; body: React.ReactNo
   );
 }
 
-export function RiskTable({ rows }: { rows: Row[] }) {
+export function RiskTable({ rows, filtered = false }: { rows: Row[]; filtered?: boolean }) {
   if (!rows.length) {
-    return (
+    // An empty table means two very different things: nothing scored at all, or
+    // a filter that matches nobody. Only the first one is an operator problem.
+    return filtered ? (
+      <EmptyState
+        title="No customers match these filters"
+        body="Clear the search, or pick a different risk band."
+      />
+    ) : (
       <EmptyState
         title="No customers scored yet"
-        body={<>Run <code className="font-mono">ml/score.py</code> to populate the dashboard.</>}
+        body={
+          <>Run <code className="font-mono">ml/score_bridge.py</code> to populate the
+          dashboard.</>
+        }
       />
     );
   }

@@ -1,37 +1,35 @@
 import Link from "next/link";
-import { getKpis, getCustomers, getSuppliers, eur, pct, type RiskBand } from "@/lib/api";
+import { getKpis, getCustomers, getCustomerSummary, getSuppliers, eur, pct } from "@/lib/api";
 import { Kpi, AttentionList, BandMix, MoreLink } from "@/components/ui";
 import { PageHeader, Callout } from "@/components/page-header";
 import { IconMoney, IconAlert, IconUsers, IconTruck, IconEye } from "@/components/icons";
 
 export const dynamic = "force-dynamic";
 
-const BANDS: RiskBand[] = ["Critical", "High", "Watch", "Low"];
-const LATE_THRESHOLD = 90; // on-time % below which a supplier counts as a problem
-
 export default async function Dashboard() {
-  const [kpis, all, suppliers] = await Promise.all([
+  // The band mix and the book total are aggregated in Postgres over the whole
+  // run. Counting a page of rows here instead only describes that page - with
+  // 20k customers scored, the first 500 rows are all Critical and the mix lies.
+  const [kpis, summary, attention, suppliers] = await Promise.all([
     getKpis(),
-    getCustomers("?limit=500"),   // 387 rows today; the endpoint caps at 500
+    getCustomerSummary(),
+    getCustomers({ limit: 6 }),   // highest risk first - the attention list
     getSuppliers(),
   ]);
 
-  // Everything below is derived from the active run - no second source, no estimates.
-  const mix = BANDS.map((b) => {
-    const rows = all.filter((r) => r.risk_band === b);
-    return {
-      band: b,
-      count: rows.length,
-      revenue: rows.reduce((s, r) => s + (r.revenue_at_risk_eur ?? 0), 0),
-    };
-  });
+  const mix = summary.bands.map((b) => ({
+    band: b.risk_band,
+    count: b.customers,
+    revenue: b.revenue_at_risk_eur,
+  }));
 
-  const book = all.reduce((s, r) => s + (r.annual_revenue_eur ?? 0), 0);
-  const attention = all
-    .filter((r) => r.risk_band === "Critical" || r.risk_band === "High")
-    .slice(0, 6);
-  const problem = suppliers.filter((s) => (s.on_time_pct ?? 100) < LATE_THRESHOLD);
-  const worst = suppliers[0];
+  const book = summary.book_revenue_eur;
+  // On-time delivery is not derivable from this dataset (see the suppliers
+  // page), so the fourth KPI counts exposure instead of reliability - a count
+  // of suppliers "below 90% on time" would be a hard-coded zero.
+  const exposed = suppliers.filter((s) => (s.revenue_at_risk_eur ?? 0) > 0);
+  const mostExposed = suppliers[0];
+  const topExposure = mostExposed?.revenue_at_risk_eur ?? 0;
 
   return (
     <>
@@ -71,9 +69,9 @@ export default async function Dashboard() {
         />
         <Kpi
           icon={IconTruck} tone="teal"
-          label="Problem suppliers" value={String(problem.length)}
-          note={worst?.on_time_pct != null ? `${worst.on_time_pct}% worst` : undefined}
-          hint={`Suppliers delivering on time less than ${LATE_THRESHOLD}% of the time.`}
+          label="Exposed suppliers" value={String(exposed.length)}
+          note={mostExposed ? `${eur(mostExposed.revenue_at_risk_eur)} top` : undefined}
+          hint="Suppliers whose items are bought by customers we could lose."
         />
       </div>
 
@@ -100,23 +98,27 @@ export default async function Dashboard() {
               </p>
             </div>
           </div>
-          <BandMix bands={mix} total={all.length} />
+          <BandMix bands={mix} total={summary.total} />
         </section>
       </div>
 
       <section className="panel mt-5">
         <div className="panel-head">
           <div>
-            <h2 className="panel-title">Least reliable suppliers</h2>
+            <h2 className="panel-title">Suppliers with the most exposure</h2>
             <p className="text-ink3 text-[12.5px] mt-1.5">
-              Late delivery is one of the four driver groups behind these scores
+              At-risk revenue reaching them through the items they supply
             </p>
           </div>
           <MoreLink href="/suppliers">All suppliers</MoreLink>
         </div>
         <ul>
           {suppliers.slice(0, 4).map((s) => {
-            const late = (s.on_time_pct ?? 100) < LATE_THRESHOLD;
+            // Bar is share of the top supplier's exposure - a relative read,
+            // since there is no on-time rate to plot against.
+            const share = topExposure
+              ? ((s.revenue_at_risk_eur ?? 0) / topExposure) * 100
+              : 0;
             return (
               <li key={s.supplier_id}
                   className="px-5 py-4 flex items-center gap-5 border-b border-line last:border-b-0">
@@ -130,16 +132,11 @@ export default async function Dashboard() {
                 </div>
                 <div className="w-[160px] shrink-0 hidden sm:block">
                   <div className="h-[6px] rounded-full bg-surface2 overflow-hidden">
-                    <div className={`h-full rounded-full ${late ? "bg-bad" : "bg-good"}`}
-                         style={{ width: `${s.on_time_pct ?? 0}%` }} />
+                    <div className="h-full rounded-full bg-alert"
+                         style={{ width: `${Math.max(2, share)}%` }} />
                   </div>
                 </div>
-                <div className={`font-mono text-[13px] font-semibold tabular-nums w-[56px]
-                                 text-right ${late ? "text-bad" : "text-good"}`}>
-                  {s.on_time_pct}%
-                </div>
-                <div className="font-mono text-[13px] tabular-nums w-[104px] text-right
-                                hidden md:block">
+                <div className="font-mono text-[13px] tabular-nums w-[104px] text-right">
                   {eur(s.revenue_at_risk_eur)}
                 </div>
               </li>

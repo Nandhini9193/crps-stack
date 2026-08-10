@@ -35,6 +35,29 @@ class CustomerRow(BaseModel):
     top_driver: Optional[str] = None
 
 
+class BandCount(BaseModel):
+    risk_band: str
+    customers: int
+    revenue_at_risk_eur: float
+    annual_revenue_eur: float
+
+
+class CustomerSummary(BaseModel):
+    """Totals behind the band filter chips, the pagination footer and the
+    dashboard's band mix.
+
+    These are aggregated in Postgres over the whole run. Counting a page of
+    rows in the browser instead only ever describes that page - at 20k scored
+    customers a 500-row sample says every customer is Critical.
+
+    Always carries all four bands, zero-filled, so the filter UI keeps a stable
+    shape when a search narrows the book to a single band.
+    """
+    total: int
+    book_revenue_eur: float
+    bands: list[BandCount]
+
+
 class CustomerDetail(CustomerRow):
     margin_pct: Optional[float] = None
     late_rate_90d: Optional[float] = None

@@ -12,8 +12,11 @@ from fastapi import FastAPI, HTTPException, Query
 from fastapi.middleware.cors import CORSMiddleware
 
 from db import q, q1, active_run_id, engine
-from schemas import (CustomerDetail, CustomerRow, KPIs, ModelCard, Supplier,
-                     SimulateRequest, SimulateResponse)
+from schemas import (BandCount, CustomerDetail, CustomerRow, CustomerSummary,
+                     KPIs, ModelCard, Supplier, SimulateRequest,
+                     SimulateResponse)
+
+BANDS = ["Critical", "High", "Watch", "Low"]
 
 app = FastAPI(title="CRPS API", version="1.0",
               description="Customer Revenue Protection System")
@@ -79,6 +82,41 @@ def customers(
         pat=f"%{search}%" if search else None, limit=limit, offset=offset)
 
 
+@app.get("/api/customers/summary", response_model=CustomerSummary)
+def customers_summary(region: str | None = None, search: str | None = None):
+    """How the book splits across bands under the current search.
+
+    Deliberately ignores `band` - the chips have to show what you would get by
+    switching to a band, not what the band you are already on contains. Must
+    stay declared above /api/customers/{customer_id} or FastAPI matches
+    "summary" as a customer id.
+    """
+    run_id = require_run()
+    rows = q("""
+        SELECT risk_band,
+               COUNT(*)                                AS customers,
+               COALESCE(SUM(revenue_at_risk_eur), 0)   AS revenue_at_risk_eur,
+               COALESCE(SUM(annual_revenue_eur), 0)    AS annual_revenue_eur
+        FROM serving.customer_scores
+        WHERE run_id = :run
+          AND (CAST(:region AS text) IS NULL OR region = :region)
+          AND (CAST(:pat    AS text) IS NULL OR customer_name ILIKE :pat)
+        GROUP BY risk_band
+    """, run=run_id, region=region,
+        pat=f"%{search}%" if search else None)
+
+    found = {r["risk_band"]: r for r in rows}
+    bands = [BandCount(risk_band=b,
+                       customers=found.get(b, {}).get("customers", 0),
+                       revenue_at_risk_eur=found.get(b, {}).get("revenue_at_risk_eur", 0),
+                       annual_revenue_eur=found.get(b, {}).get("annual_revenue_eur", 0))
+             for b in BANDS]
+    return CustomerSummary(
+        total=sum(b.customers for b in bands),
+        book_revenue_eur=sum(b.annual_revenue_eur for b in bands),
+        bands=bands)
+
+
 @app.get("/api/customers/{customer_id}", response_model=CustomerDetail)
 def customer_detail(customer_id: str):
     run_id = require_run()
@@ -114,7 +152,7 @@ def supplier_impact():
     return q("""SELECT supplier_id, supplier_name, on_time_pct, lines_90d,
                        customers_served, revenue_at_risk_eur
                 FROM serving.supplier_impact WHERE run_id = :run
-                ORDER BY on_time_pct ASC""", run=run_id)
+                ORDER BY revenue_at_risk_eur DESC, lines_90d DESC""", run=run_id)
 
 
 @app.get("/api/actions")

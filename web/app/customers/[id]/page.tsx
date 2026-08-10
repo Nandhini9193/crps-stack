@@ -49,7 +49,8 @@ export default async function CustomerDetail({ params }: { params: { id: string 
                  style={{ width: `${Math.min(100, c.churn_prob * 100)}%` }} />
           </div>
           <p className="text-[13px] text-ink2 mt-auto pt-5 leading-snug">
-            Calibrated probability that this customer places no order in the next 90 days.
+            Share of trees in the forest predicting no order in the next 90 days. Use it to
+            rank accounts, not as a calibrated likelihood.
           </p>
         </div>
 

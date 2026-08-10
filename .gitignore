@@ -4,3 +4,8 @@ __pycache__/
 artifacts/
 .env
 .aider*
+
+# Local datasets
+data_pipeline/raw/
+data_pipeline/cleaned/
+data_pipeline/report/

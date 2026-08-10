@@ -72,7 +72,43 @@ export interface Health { status: string; database: string; active_run: number |
 
 export const getHealth = () => get<Health>("/api/health");
 export const getKpis = () => get<KPIs>("/api/kpis");
-export const getCustomers = (qs = "") => get<CustomerRow[]>(`/api/customers${qs}`);
+export interface BandCount {
+  risk_band: RiskBand;
+  customers: number;
+  revenue_at_risk_eur: number;
+  annual_revenue_eur: number;
+}
+
+export interface CustomerSummary {
+  total: number;
+  book_revenue_eur: number;
+  bands: BandCount[];
+}
+
+export interface CustomerQuery {
+  band?: RiskBand | null;
+  search?: string | null;
+  limit?: number;
+  offset?: number;
+}
+
+/** Drops empty values so the API sees an absent filter, not an empty string. */
+function queryString(params: Record<string, string | number | null | undefined>) {
+  const qs = new URLSearchParams();
+  for (const [key, value] of Object.entries(params)) {
+    if (value != null && value !== "") {
+      qs.set(key, String(value));
+    }
+  }
+  const s = qs.toString();
+  return s ? `?${s}` : "";
+}
+
+export const getCustomers = (query: CustomerQuery = {}) =>
+  get<CustomerRow[]>(`/api/customers${queryString({ ...query })}`);
+
+export const getCustomerSummary = (search?: string | null) =>
+  get<CustomerSummary>(`/api/customers/summary${queryString({ search })}`);
 export const getCustomer = (id: string) => get<CustomerDetail>(`/api/customers/${id}`);
 export const getSuppliers = () => get<Supplier[]>("/api/suppliers/impact");
 export const getActions = () => get<ActionRow[]>("/api/actions?limit=25");
