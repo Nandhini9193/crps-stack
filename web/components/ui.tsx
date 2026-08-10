@@ -84,9 +84,20 @@ export function Kpi({ label, value, note, hint, icon: Icon, tone = "accent" }: {
   );
 }
 
-/** The four SHAP driver groups, as a share of what is pushing risk up. */
+/**
+ * The four driver groups, as a share of what is pushing this customer's risk
+ * up. An empty list is a real answer, not missing data: every group's net
+ * contribution was zero or negative, so nothing is pushing the score up.
+ */
 export function DriverBars({ drivers }: { drivers: Driver[] }) {
-  if (!drivers.length) return <p className="text-ink2 text-sm">No risk drivers recorded.</p>;
+  if (!drivers.length) {
+    return (
+      <p className="text-ink2 text-sm">
+        Nothing is pushing this customer&rsquo;s risk up — every signal reads at or below
+        the book average.
+      </p>
+    );
+  }
   return (
     <div className="space-y-3.5">
       {drivers.map((d) => (

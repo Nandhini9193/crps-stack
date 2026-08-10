@@ -110,7 +110,7 @@ Two details worth keeping:
 | `load_to_postgres.py` | 11 cleaned CSVs → `public.*` | public |
 | `build_features.py` | 32 features + 90-day forward label | `features.customer_snapshots` |
 | `train.py` | train/test split, RandomForest, label encoders | `ml/artifacts/*.pkl` |
-| `score_bridge.py` | scores every customer, links suppliers | all of `serving` |
+| `score_bridge.py` | scores everyone, attributes drivers, links suppliers | all of `serving` |
 
 **`score_bridge.py` writes everything in one transaction and flips `is_active`
 last.** If any step fails the whole run rolls back and the dashboard keeps
@@ -128,6 +128,26 @@ serving the previous run rather than a half-written one.
 4. **Score.** The share of trees in the forest voting "will not order again".
 
 Held-out performance: **accuracy 0.87, F1 0.91** on 4,154 test rows.
+
+#### Why a score is what it is
+
+`score_bridge.py` decomposes the forest's own output per customer. Walking a
+sample down a tree, each step from a parent to a child changes the class-1
+proportion, and that change belongs to the feature the parent split on. Summing
+the steps gives `prediction = root_value + Σ contributions`, exactly, then
+averaged over the trees — the script asserts that identity against
+`predict_proba` and refuses to write drivers if it drifts.
+
+The 32 feature contributions are folded into four groups — *Ordering less often*,
+*Late deliveries*, *Price / margin friction*, *Account profile* — and only the
+positive ones count, so the percentages are shares of what pushed risk **up**.
+A customer with no drivers is not missing data: nothing about them reads worse
+than the book average.
+
+This is not SHAP. TreeSHAP is O(trees × leaves × depth²) per row, and this forest
+is 200 unpruned trees averaging 1,580 leaves at depth 36 — roughly 1e13
+operations over 20k customers. The path decomposition is O(depth) per tree and
+finishes in about 8 seconds.
 
 **The score is a ranking, not a probability.** 68% of training rows are labelled
 churned and the forest output is not calibrated against observed frequencies, so
@@ -217,10 +237,8 @@ history at commit `dae4402` — `git show dae4402:ml/score.py`.
 **Model**
 - Probabilities are uncalibrated. Add isotonic or Platt calibration before anyone
   reads a score as a likelihood.
-- `serving.score_drivers` is empty, so the "Why the risk is high" panel on the
-  customer detail page shows nothing. It needs a per-customer attribution step.
-- `top_driver` and `recommended_action` come from a documented rule in
-  `score_bridge.py`, not from the model.
+- `recommended_action` is a lookup on the top driver and the band, not a learned
+  policy.
 
 **Data**
 - `build_features.py` divides margin by revenue without guarding a near-zero
