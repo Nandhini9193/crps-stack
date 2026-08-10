@@ -63,12 +63,14 @@ The ML scripts use repo-root-relative paths (`data_pipeline/cleaned`,
 from inside `ml/`:
 
 ```bash
-ML="docker compose run --rm -v $PWD:/repo -w /repo -e PYTHONPATH=/repo/ml ml python"
+# A function, not a variable: zsh does not word-split variables, so the usual
+# ML="docker compose run ..." shorthand silently fails on a default macOS shell.
+ml() { docker compose run --rm -v "$PWD:/repo" -w /repo -e PYTHONPATH=/repo/ml ml python "$@"; }
 
-$ML ml/load_to_postgres.py     # cleaned CSVs → public tables
-$ML ml/build_features.py       # → features.customer_snapshots
-$ML ml/train.py                # → ml/artifacts/churn_model.pkl
-$ML ml/score_bridge.py         # → serving.*, activates the run
+ml ml/load_to_postgres.py      # cleaned CSVs → public tables
+ml ml/build_features.py        # → features.customer_snapshots
+ml ml/train.py                 # → ml/artifacts/churn_model.pkl
+ml ml/score_bridge.py          # → serving.*, activates the run
 
 docker compose up -d api web   # API on :8000, dashboard on :3000
 ```
