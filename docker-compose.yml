@@ -5,7 +5,8 @@ services:
       POSTGRES_USER: ${POSTGRES_USER:-crps}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-crps}
       POSTGRES_DB: ${POSTGRES_DB:-crps}
-    ports: ["5432:5432"]
+    ports:
+      - "5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./api/db:/docker-entrypoint-initdb.d:ro
@@ -20,7 +21,8 @@ services:
     environment:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-crps}:${POSTGRES_PASSWORD:-crps}@db:5432/${POSTGRES_DB:-crps}
       CORS_ORIGINS: http://localhost:3000
-    ports: ["8000:8000"]
+    ports:
+      - "8000:8000"
     depends_on:
       db:
         condition: service_healthy
@@ -31,6 +33,7 @@ services:
       DATABASE_URL: postgresql+psycopg://${POSTGRES_USER:-crps}:${POSTGRES_PASSWORD:-crps}@db:5432/${POSTGRES_DB:-crps}
     volumes:
       - ./ml:/app
+      - ./data_pipeline:/app/data_pipeline
     depends_on:
       db:
         condition: service_healthy
@@ -39,7 +42,8 @@ services:
     build: ./web
     environment:
       API_URL: http://api:8000
-    ports: ["3000:3000"]
+    ports:
+      - "3000:3000"
     depends_on:
       - api
 

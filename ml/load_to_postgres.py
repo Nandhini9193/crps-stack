@@ -6,7 +6,7 @@ from db import engine
 # Folder containing cleaned CSV files
 # --------------------------------------------------
 
-BASE = Path("data_pipeline/cleaned")   # Change to "Data pipeline/cleaned" if that's your folder name
+BASE = Path("data_pipeline/clean")   # Change to "Data pipeline/cleaned" if that's your folder name
 
 FILES = {
     "Customer.csv": "customer",

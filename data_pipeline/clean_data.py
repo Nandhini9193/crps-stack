@@ -6,10 +6,10 @@ import logging
 # Paths
 # --------------------------------------------------
 
-BASE = Path("Data pipeline")
+BASE = Path("data_pipeline")
 
 RAW = BASE / "raw"
-CLEAN = BASE / "cleaned"
+CLEAN = BASE / "clean"
 REPORT = BASE / "report"
 
 CLEAN.mkdir(exist_ok=True)
