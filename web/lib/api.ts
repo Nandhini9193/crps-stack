@@ -27,13 +27,16 @@ export interface CustomerRow {
   annual_revenue_eur: number | null;
   revenue_at_risk_eur: number | null;
   margin_at_risk_eur: number | null;
+  margin_pct: number | null;
   top_driver: string | null;
 }
+
+/** How the customer list is ordered: by churn risk, or by yearly revenue. */
+export type CustomerSort = "risk" | "value";
 
 export interface Driver { rank: number; driver: string; contribution_pct: number }
 
 export interface CustomerDetail extends CustomerRow {
-  margin_pct: number | null;
   late_rate_90d: number | null;
   recommended_action: string | null;
   scored_at: string | null;
@@ -88,6 +91,7 @@ export interface CustomerSummary {
 export interface CustomerQuery {
   band?: RiskBand | null;
   search?: string | null;
+  sort?: CustomerSort;
   limit?: number;
   offset?: number;
 }

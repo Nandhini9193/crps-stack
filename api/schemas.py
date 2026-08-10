@@ -32,6 +32,7 @@ class CustomerRow(BaseModel):
     annual_revenue_eur: Optional[float] = None
     revenue_at_risk_eur: Optional[float] = None
     margin_at_risk_eur: Optional[float] = None
+    margin_pct: Optional[float] = None
     top_driver: Optional[str] = None
 
 
@@ -59,7 +60,6 @@ class CustomerSummary(BaseModel):
 
 
 class CustomerDetail(CustomerRow):
-    margin_pct: Optional[float] = None
     late_rate_90d: Optional[float] = None
     recommended_action: Optional[str] = None
     scored_at: Optional[date] = None

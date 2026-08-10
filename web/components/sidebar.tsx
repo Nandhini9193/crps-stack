@@ -3,7 +3,7 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
-  IconShield, IconHome, IconTarget, IconMoney, IconTruck, IconBulb,
+  IconShield, IconHome, IconTarget, IconMoney, IconTruck, IconBulb, IconUsers,
 } from "./icons";
 
 type Item = { href: string; label: string; icon: (p: { className?: string }) => JSX.Element };
@@ -14,6 +14,7 @@ const GROUPS: Array<{ title: string; items: Item[] }> = [
     items: [
       { href: "/", label: "Dashboard", icon: IconHome },
       { href: "/customers", label: "Who might leave", icon: IconTarget },
+      { href: "/best-customers", label: "Best customers", icon: IconUsers },
       { href: "/revenue", label: "Money at risk", icon: IconMoney },
     ],
   },

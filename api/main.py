@@ -18,6 +18,15 @@ from schemas import (BandCount, CustomerDetail, CustomerRow, CustomerSummary,
 
 BANDS = ["Critical", "High", "Watch", "Low"]
 
+# The only ORDER BY clauses the customer list will accept. The request carries a
+# key, never the clause, so nothing a caller sends reaches the SQL text.
+# NULLS LAST matters on the value sort: Postgres orders NULLs first on DESC,
+# which would put revenue-less accounts at the top of "best customers".
+SORTS = {
+    "risk": "churn_prob DESC, revenue_at_risk_eur DESC",
+    "value": "annual_revenue_eur DESC NULLS LAST, churn_prob DESC",
+}
+
 app = FastAPI(title="CRPS API", version="1.0",
               description="Customer Revenue Protection System")
 
@@ -60,23 +69,27 @@ def customers(
     band: str | None = Query(None, description="Low | Watch | High | Critical"),
     region: str | None = None,
     search: str | None = None,
+    sort: str = Query("risk", description="risk (highest churn first) | value "
+                                          "(highest yearly revenue first)"),
     limit: int = Query(100, le=500),
     offset: int = 0,
 ):
     run_id = require_run()
+    if sort not in SORTS:
+        raise HTTPException(422, f"sort must be one of {', '.join(SORTS)}")
     # Optional filters are cast explicitly: Postgres cannot infer the type of a
     # bare NULL parameter and raises AmbiguousParameter. The LIKE pattern is
     # built in Python so no literal % ever reaches the driver.
-    return q("""
+    return q(f"""
         SELECT customer_id, customer_name, region, company, churn_prob, risk_band,
                days_since_last_order, median_order_gap_days, annual_revenue_eur,
-               revenue_at_risk_eur, margin_at_risk_eur, top_driver
+               revenue_at_risk_eur, margin_at_risk_eur, margin_pct, top_driver
         FROM serving.customer_scores
         WHERE run_id = :run
           AND (CAST(:band   AS text) IS NULL OR risk_band = :band)
           AND (CAST(:region AS text) IS NULL OR region    = :region)
           AND (CAST(:pat    AS text) IS NULL OR customer_name ILIKE :pat)
-        ORDER BY churn_prob DESC, revenue_at_risk_eur DESC
+        ORDER BY {SORTS[sort]}
         LIMIT :limit OFFSET :offset
     """, run=run_id, band=band, region=region,
         pat=f"%{search}%" if search else None, limit=limit, offset=offset)
