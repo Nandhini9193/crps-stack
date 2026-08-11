@@ -8,3 +8,4 @@ artifacts/
 # Local datasets
 data_pipeline/raw/
 data_pipeline/clean/
+.vscode/
