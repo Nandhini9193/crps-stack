@@ -7,5 +7,4 @@ artifacts/
 
 # Local datasets
 data_pipeline/raw/
-data_pipeline/cleaned/
-data_pipeline/report/
+data_pipeline/clean/
